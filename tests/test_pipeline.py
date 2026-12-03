@@ -37,6 +37,10 @@ import make_sample_pdf  # noqa: E402
 FIXTURES = Path(__file__).parent / "fixtures"
 PDF = FIXTURES / "sample_paper.pdf"
 GOOD = ROOT / "out_demo" / "sample_paper.note.md"
+# 单 Skill 独立运行时无法依赖 out_demo，退回自带样例
+_GOOD_FIXTURE = FIXTURES / "good_note.md"
+if _GOOD_FIXTURE.exists():
+    GOOD = _GOOD_FIXTURE
 BAD = FIXTURES / "bad_note.md"
 
 
@@ -191,6 +195,41 @@ class T8HeadingNormalization(unittest.TestCase):
     def test_related_aliases(self):
         for h in ("Related Research", "Prior Work", "Literature Review", "Related Studies"):
             self.assertEqual(extract.canonical_section(h), "related_work", h)
+
+    def test_conclusion_aliases(self):
+        # 真实论文里写 "Conclusion" 的反而是少数；这一节认不出来，笔记就缺一块
+        for h in ("Concluding Remarks", "Summary", "Closing Remarks", "结论与展望",
+                  "总结与展望", "8 Conclusions and Outlook"):
+            self.assertEqual(extract.canonical_section(h), "conclusion", h)
+
+    def test_results_and_discussion_is_experiment(self):
+        self.assertEqual(extract.canonical_section("Results and Discussion"), "experiment")
+
+
+class T9TextLayer(unittest.TestCase):
+    """扫描件不能静默产出空骨架：整本无字报错，少数页无字只告警。"""
+
+    def test_scanned_pdf_raises(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = make_sample_pdf.build_scanned(Path(td) / "scan.pdf")
+            with self.assertRaises(extract.NoTextLayerError) as cm:
+                extract.extract_pdf(p)
+            self.assertIn("OCR", cm.exception.advice())
+
+    def test_allow_empty_bypasses(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = make_sample_pdf.build_scanned(Path(td) / "scan.pdf")
+            ex = extract.extract_pdf(p, allow_empty=True)
+            self.assertEqual(ex["diagnostics"]["text_coverage"], 0.0)
+            self.assertEqual(ex["stats"]["n_sections"], 0)
+
+    def test_partial_scan_is_warned_not_fatal(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = make_sample_pdf.build_partial_scan(Path(td) / "partial.pdf")
+            ex = extract.extract_pdf(p)
+            self.assertIn(3, ex["diagnostics"]["pages_without_text"])
+            self.assertLess(ex["diagnostics"]["text_coverage"], 1.0)
+            self.assertTrue(any("无可抽取文字" in w for w in ex["diagnostics"]["warnings"]))
 
 
 class T3Compose(unittest.TestCase):

@@ -296,6 +296,39 @@ def build(path: Path, n_cols: int = 2, mark: bool = False) -> Path:
     return out
 
 
+def _blank_scan_page(doc, page=None):
+    """画一页只有线条和灰块的「扫描页」：有图像、无文字层。"""
+    page = page or doc.new_page()
+    page.draw_rect(fitz.Rect(60, 60, 500, 700), color=(0.25, 0.25, 0.25),
+                   fill=(0.93, 0.93, 0.93))
+    for y in range(80, 690, 16):
+        page.draw_line(fitz.Point(72, y), fitz.Point(488, y), width=0.5,
+                       color=(0.35, 0.35, 0.35))
+    return page
+
+
+def build_scanned(path: Path, pages: int = 2) -> Path:
+    """整本无文字层的 PDF（模拟扫描件），用于验证 NoTextLayerError。"""
+    doc = fitz.open()
+    for _ in range(pages):
+        _blank_scan_page(doc)
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(out))
+    doc.close()
+    return out
+
+
+def build_partial_scan(path: Path) -> Path:
+    """正文有文字、末尾追加一页扫描页：验证「部分页无文字」只告警不报错。"""
+    out = build(path, n_cols=2)
+    doc = fitz.open(str(out))
+    _blank_scan_page(doc)
+    doc.save(str(out), incremental=True, encryption=0)
+    doc.close()
+    return out
+
+
 if __name__ == "__main__":
     fixtures = Path(__file__).parent / "fixtures"
     fixtures.mkdir(parents=True, exist_ok=True)

@@ -139,6 +139,36 @@ $ python scripts/lint.py tests/fixtures/bad_note.md --source out_demo/sample_pap
 
 样本合计解析出 667 + 148 条参考文献、结构越界 0 例。
 
+### 8. 交稿前补的两处硬伤
+
+自查时发现两个会让使用者"以为工具坏了"的场景，都属于**沉默失败**：
+
+**（1）扫描件会产出一份空骨架。** 没有文字层的 PDF，所有分节都失败，最后生成一份字段全空的
+`note.md`，使用者分不清是文件的问题还是工具的问题。现在按页统计文字覆盖率：
+整本无字直接抛 `NoTextLayerError` 并给出 OCR 命令；少数页无字（正文有文本、附录是扫描页）
+只告警并把页码写进 `diagnostics.pages_without_text`——笔记里就不该引用那些页。
+
+```
+✗ scan.pdf: 2 页均无可抽取文字（图片 0 张）
+  → 这是扫描件/图片型 PDF，本 Skill 不做 OCR。两种处理：
+     1) ocrmypdf --language chi_sim+eng in.pdf out.pdf   （推荐，保留版式）
+```
+
+**（2）真实论文经常不写「Conclusion」。** 20 篇评测里有两篇（`2020_acl-main`、`2023_eacl-main`）
+缺 conclusion 核心节。补了 `Concluding Remarks` / `Summary` / `Closing Remarks` / `结论与展望`
+这类别名后重跑——**命中率没有变，还是 18/20**。
+
+这个结果值得写下来：说明漏的不是同义词，那两篇确实**没有独立的结论节**，
+正文在 Results / Discussion 之后直接进 References。所以正确的处理不是继续加规则猜，
+而是让笔记如实写「原文未给出独立结论节」，`lint.py` 的 C1 检查允许这种写法，但禁止留 TODO。
+别名表仍然保留——它是给那些写了 "Concluding Remarks" 的论文用的，只是这批语料里恰好没有。
+
+（如果哪天要补，正确做法是在 compose 阶段把 Discussion 末段作为「结论素材」显式标出来，
+而不是在 extract 阶段硬判一个 conclusion——后者会让「没有结论」的论文凭空多出一节。）
+
+两个改动都配了测试：扫描件断言抛异常、`--allow-empty` 断言能降级、
+部分扫描页断言只告警不报错、六个结论节别名逐个断言。
+
 ## 三、别人能否受益
 
 | 场景 | 怎么用 |
@@ -150,7 +180,8 @@ $ python scripts/lint.py tests/fixtures/bad_note.md --source out_demo/sample_pap
 
 ## 四、输入输出
 
-**输入**：带文本层的学术 PDF（单个文件或目录）。纯扫描件需先 OCR，本作品不含 OCR。
+**输入**：带文本层的学术 PDF（单个文件或目录）。不含 OCR——整本无字会直接报错并给 OCR 命令，
+部分页无字则告警并列出页码（`diagnostics.pages_without_text`），不会静默交出空骨架。
 
 **输出**（`out_demo/` 里有完整示例）：
 
@@ -178,7 +209,7 @@ python scripts/lint.py out_demo/sample_paper.note.md --source out_demo/sample_pa
 python scripts/lint.py tests/fixtures/bad_note.md   --source out_demo/sample_paper.extract.json
 
 # 3) 回归测试与顺序对比
-python tests/test_pipeline.py                  # 33 项断言，全绿（无需 pytest）
+python tests/test_pipeline.py                  # 38 项断言，全绿（无需 pytest）
 python tests/eval_order.py                  # 18 → 0
 ```
 
@@ -228,7 +259,7 @@ paper-notes/
 ├── tests/
 │   ├── make_sample_pdf.py   生成双栏样本
 │   ├── eval_real.py         真实论文五项指标评测（20 篇）
-│   ├── test_pipeline.py     33 项断言
+│   ├── test_pipeline.py     38 项断言
 │   ├── eval_order.py        逆序对对比
 │   └── fixtures/            sample_paper.pdf · bad_note.md
 ├── 评测报告.md              20 篇真实论文的评测（含留出集）

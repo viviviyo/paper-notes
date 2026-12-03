@@ -1,6 +1,6 @@
 ---
 name: paper-notes
-description: 把学术 PDF 变成「带证据锚点、可机器校验」的结构化笔记。当用户要把论文/预印本读成结构化笔记、批量建文献笔记库、核对某篇论文的数字结论、或要求笔记「每句话都能追溯到原文页码」时使用。触发词：论文笔记、文献总结、结构化笔记、读论文、PDF 解析、双栏排版、赛题 03。
+description: 把学术 PDF 变成「带证据锚点、可机器校验」的结构化笔记。当用户要把论文/预印本读成结构化笔记、批量建文献笔记库、核对某篇论文的数字结论、或要求笔记「每句话都能追溯到原文页码」时使用。触发词：论文笔记、文献总结、结构化笔记、读论文、PDF 解析、双栏排版、赛题 06。
 ---
 
 # paper-notes · 文献总结与结构化笔记
@@ -34,6 +34,9 @@ python scripts/pipeline.py <dir>/ -o notes_out/ --recursive
 | `<stem>.digest.md` | **喂给模型的输入**：按节切块、每节标页码、超长自动中段折叠 |
 | `<stem>.note.md` | 待填骨架，字段固定、空位带页码提示 |
 | `<stem>.prompt.md` | 填写协议（硬约束 + 字数上限 + 自检命令） |
+
+命令行会回报**文字层覆盖率**（`文字层 97%`）和逐条警告，先看这个再读 digest：
+覆盖率低说明这份 PDF 有一半是图，后面的"证据锚点"必然稀疏。
 
 ### 2. 读 digest，填骨架
 
@@ -84,12 +87,25 @@ SQLite 单文件、无外部依赖。全文索引用 FTS5 `trigram`；短查询�
 
 ## 输入要求
 
-- **必须是带文本层的 PDF**。纯扫描件（图片 PDF）没有文字可抽，需先 OCR（本 Skill 不做 OCR）。
+- **必须是带文本层的 PDF**。纯扫描件（图片 PDF）抽不出字，本 Skill 不做 OCR——
+  但**不会静默产出空骨架**：整本无字时直接报 `NoTextLayerError` 并给出 OCR 命令，退出码非 0：
+
+```
+✗ scan.pdf: 2 页均无可抽取文字（图片 0 张）
+  → 这是扫描件/图片型 PDF，本 Skill 不做 OCR。两种处理：
+     1) ocrmypdf --language chi_sim+eng in.pdf out.pdf   （推荐，保留版式）
+     2) 用 WPS/Adobe 的「识别文本」导出后再跑
+```
+
+- **部分页无字**（正文有文本、附录/图版是扫描页）不报错，而是把页码记进
+  `diagnostics.pages_without_text` 并给警告——笔记里就不该引用这些页。真想要空骨架，加 `--allow-empty`。
 - 建议是学术论文 / 预印本 / 技术报告；合同、说明书这类无章节结构的长文档，分节结果会退化，但阅读顺序与数字溯源仍然有效。
 - 显式传入文件路径或目录，不要猜。
 
 ## 已知边界（诚实版）
 
+- **扫描件**：不做 OCR，整本无字直接报错并给 OCR 命令；部分页无字只告警并列出页码。
+  「有字但字是图片拼的」（如截图贴进 Word）同样识别为无文字层。
 - **三栏及以上**：已支持 1–5 栏（靠「列起点聚类 + 实测右边界」找 gutter，不写死栏数），
   合成三栏样本 12 段零逆序。但**真实三栏论文（Nature / Science 系）尚未取得样本验证**，
   只在自造版面上验过；六栏以上或栏宽不等的杂志版式仍会退化。
@@ -102,7 +118,7 @@ SQLite 单文件、无外部依赖。全文索引用 FTS5 `trigram`；短查询�
 ## 自测
 
 ```bash
-python tests/test_pipeline.py               # 33 项断言（无需 pytest）
+python tests/test_pipeline.py               # 38 项断言（无需 pytest）
 python tests/eval_order.py                 # 阅读顺序逆序对对比
 ```
 
@@ -120,7 +136,7 @@ paper-notes/
 │   └── pipeline.py          一条命令跑机械部分
 ├── tests/
 │   ├── make_sample_pdf.py   生成 2/3 栏测试样本（离线可复现）
-│   ├── test_pipeline.py     33 项回归断言
+│   ├── test_pipeline.py     38 项回归断言
 │   ├── eval_order.py        与 y 排序基线的逆序对对比
 │   └── fixtures/            sample_paper.pdf、bad_note.md（注水反例）
 └── out_demo/                完整可复现的示例产物（含填好的笔记 100 分）

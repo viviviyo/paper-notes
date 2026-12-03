@@ -44,7 +44,8 @@ HEAD_PATTERNS = [
     r"^(experiment(s|al)?(\s+(setup|result(s)?|evaluation))?|实验|结果)\b",
     r"^(evaluation|结果与分析|实验设置)\b",
     r"^(discussion|讨论)\b",
-    r"^(conclusion(s)?(\s+and\s+future\s+work)?|总结|结论|结语)\b",
+    r"^(conclusion(s)?(\s+and\s+future\s+work)?|concluding\s+remarks|closing\s+remarks|"
+    r"final\s+remarks|summary|总结|结论|结语|结束语)\b",
     r"^(reference(s)?|bibliography|参考文献)\b",
     r"^(acknowledg(e)?ments?|致\s*谢)\b",
     r"^(appendix|附录)\b",
@@ -84,8 +85,16 @@ NORM_SECTION = {
     "construction": "method", "pipeline": "method", "approach": "method",
     "analysis": "discussion", "analyses": "discussion", "ablation": "experiment",
     "ablation study": "experiment", "main results": "experiment", "results and analysis": "experiment",
+    "results and discussion": "experiment", "results and discussions": "experiment",
+    "materials and methods": "method", "methods and materials": "method",
+    "our approach": "method", "method overview": "method", "overview": "method",
     "conclusion": "conclusion", "conclusions": "conclusion",
+    # 不写 "Conclusion" 的论文比写的还多：Concluding Remarks / Summary / 结论与展望
+    "concluding remarks": "conclusion", "closing remarks": "conclusion",
+    "final remarks": "conclusion", "summary": "conclusion", "outlook": "conclusion",
+    "conclusions and outlook": "conclusion", "summary and outlook": "conclusion",
     "总结": "conclusion", "结论": "conclusion", "结语": "conclusion",
+    "结束语": "conclusion", "结论与展望": "conclusion", "总结与展望": "conclusion",
     "references": "references", "reference": "references",
     "bibliography": "references", "参考文献": "references",
     "acknowledgments": "acknowledgments", "acknowledgements": "acknowledgments", "致谢": "acknowledgments",
@@ -149,6 +158,7 @@ LAST_WORD_KEYS = {
     "study": "experiment", "studies": "experiment",
     "analysis": "discussion", "analyses": "discussion", "discussion": "discussion",
     "conclusion": "conclusion", "conclusions": "conclusion",
+    "remarks": "conclusion", "summary": "conclusion", "outlook": "conclusion",
     "method": "method", "methods": "method", "methodology": "method",
     "approach": "method", "approaches": "method",
     "implementation": "method", "architecture": "method", "framework": "method",
@@ -432,7 +442,30 @@ def order_page_blocks(page) -> list[dict]:
 
 # ---------------------------------------------------------------- 主解析
 
-def extract_pdf(path: str | Path) -> dict:
+class NoTextLayerError(RuntimeError):
+    """整份 PDF 没有可抽取的文字层（扫描件 / 纯图片）。
+
+    这类文件交给后面的分节、抓图注全是空转：所有章节识别都会失败，
+    最后生成一份字段全空的骨架，而使用者很难看出是"文件的问题"还是"工具的问题"。
+    所以这里直接抛异常，把「需要先 OCR」这句话说到最前面。
+    """
+
+    def __init__(self, name: str, pages: int, n_images: int):
+        self.name, self.pages, self.n_images = name, pages, n_images
+        super().__init__(
+            f"{name}: {pages} 页均无可抽取文字（图片 {n_images} 张）"
+        )
+
+    def advice(self) -> str:
+        return (
+            "  → 这是扫描件/图片型 PDF，本 Skill 不做 OCR。两种处理：\n"
+            "     1) ocrmypdf --language chi_sim+eng in.pdf out.pdf   （推荐，保留版式）\n"
+            "     2) 用 WPS/Adobe 的「识别文本」导出后再跑\n"
+            "  → 只想要目录级信息的话，可先用 --allow-empty 生成空骨架，但笔记会没有证据。"
+        )
+
+
+def extract_pdf(path: str | Path, allow_empty: bool = False) -> dict:
     path = Path(path)
     doc = fitz.open(path)
     meta = doc.metadata or {}
@@ -473,6 +506,18 @@ def extract_pdf(path: str | Path) -> dict:
     for ln in raw_lines:
         size_weight[ln["size"]] = size_weight.get(ln["size"], 0) + len(ln["text"])
     body_size = max(size_weight.items(), key=lambda kv: kv[1])[0] if size_weight else 10.0
+
+    # 2.1) 文字层覆盖：先判断"这份 PDF 到底有没有字"，再谈分节。
+    #      真实论文里常见「正文有文本、附录是扫描页」，所以按页统计而不是一刀切：
+    #      整本无字 → 抛异常让人先 OCR；少数页无字 → 记进 diagnostics，笔记里要写明。
+    page_chars: dict[int, int] = {}
+    for ln in raw_lines:
+        page_chars[ln["page"]] = page_chars.get(ln["page"], 0) + len(ln["text"])
+    text_pages = [p for p in range(1, doc.page_count + 1) if page_chars.get(p, 0) >= 40]
+    empty_pages = [p for p in range(1, doc.page_count + 1) if p not in text_pages]
+    coverage = len(text_pages) / max(doc.page_count, 1)
+    if not text_pages and not allow_empty:
+        raise NoTextLayerError(path.name, doc.page_count, n_images)
 
     # 2.5) 页眉页脚：在 ≥3 页上重复出现、且很短的同一行。真实论文里是
     #      "Preprint · Under review"、期刊名、页码；不清掉会被当成章节标题。
@@ -684,6 +729,11 @@ def extract_pdf(path: str | Path) -> dict:
         warnings.append(f"检出 {n_images} 张图片但无图注，图表清单可能为空")
     if body_size < 8:
         warnings.append(f"正文基准字号仅 {body_size}pt，字号启发式可能不稳")
+    if empty_pages and len(empty_pages) < doc.page_count:
+        shown = "、".join(str(p) for p in empty_pages[:8]) + ("…" if len(empty_pages) > 8 else "")
+        warnings.append(
+            f"{len(empty_pages)}/{doc.page_count} 页无可抽取文字（p.{shown}），"
+            "多为扫描页/纯图页；笔记里不要引用这些页，或先 OCR 再重跑")
 
     out = {
         "source": {"file": path.name, "path": str(path.resolve()), "pages": doc.page_count},
@@ -699,6 +749,8 @@ def extract_pdf(path: str | Path) -> dict:
             "core_sections_found": core_hits,
             "unlabeled_body": unlabeled_body,
             "running_headers_removed": len(running),
+            "text_coverage": round(coverage, 3),
+            "pages_without_text": empty_pages[:40],
             "warnings": warnings,
         },
         "stats": {
@@ -773,11 +825,11 @@ def render_digest(ex: dict, max_chars: int = 6000) -> str:
     return "\n".join(out)
 
 
-def process_one(pdf: str | Path, outdir: str | Path) -> dict:
+def process_one(pdf: str | Path, outdir: str | Path, allow_empty: bool = False) -> dict:
     pdf = Path(pdf)
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    ex = extract_pdf(pdf)
+    ex = extract_pdf(pdf, allow_empty=allow_empty)
     stem = pdf.stem
     (outdir / f"{stem}.extract.json").write_text(
         json.dumps(ex, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -804,20 +856,33 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-o", "--outdir", default="extract_out")
     ap.add_argument("--recursive", action="store_true")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--allow-empty", action="store_true",
+                    help="扫描件不报错，照常生成空骨架（笔记将没有证据）")
     a = ap.parse_args(argv)
 
     files = collect_inputs(a.inputs, a.recursive)
     if not files:
         print("✗ 没找到 PDF", file=sys.stderr)
         return 2
+    failed = 0
     for f in files:
-        ex = process_one(f, a.outdir)
+        try:
+            ex = process_one(f, a.outdir, allow_empty=a.allow_empty)
+        except NoTextLayerError as e:
+            failed += 1
+            print(f"✗ {e}", file=sys.stderr)
+            print(e.advice(), file=sys.stderr)
+            continue
         if not a.quiet:
             s = ex["stats"]
+            d = ex["diagnostics"]
             print(f"✓ {f.name}: {ex['source']['pages']}p / "
                   f"{s['n_sections']}节 / 图{s['n_figures']} 表{s['n_tables']} "
-                  f"式{s['n_formulas']} 参考{s['n_references']} → {a.outdir}")
-    return 0
+                  f"式{s['n_formulas']} 参考{s['n_references']} "
+                  f"｜文字层{d['text_coverage']:.0%} → {a.outdir}")
+            for w in d["warnings"]:
+                print(f"    ⚠ {w}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
