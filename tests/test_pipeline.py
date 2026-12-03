@@ -467,5 +467,31 @@ class T9RunCase(unittest.TestCase):
             self.assertTrue(any("兜底" in u for u in res["uncertainty"]))
 
 
+    def test_discovers_case_json_without_args(self):
+        """不许假设 /input 存在：验证脚本靠探测找到 case.json 所在目录。"""
+        import run_case
+        with tempfile.TemporaryDirectory() as d:
+            sub = Path(d, "case")
+            sub.mkdir()
+            (sub / "case.json").write_text('{"case_id": "cd1"}', encoding="utf-8")
+            got, why = run_case.discover_input(str(sub))
+            self.assertEqual(got, sub)
+            self.assertIn("显式", why)
+
+    def test_output_root_honours_explicit(self):
+        """显式给了 --out 就必须只用它，不能偷偷镜像到别处。"""
+        import run_case
+        with tempfile.TemporaryDirectory() as d:
+            got = run_case.pick_output_root(d)
+            self.assertEqual(got, Path(d))
+
+    def test_output_root_skips_nonexistent_parent(self):
+        """父目录不存在时不得创建顶层目录（Windows 上 /app 会变成 C:\\app）。"""
+        import run_case
+        ghost = Path(tempfile.gettempdir()) / "no_such_parent_xyz" / "outputs"
+        self.assertFalse(run_case._writable_dir(ghost))
+        self.assertFalse(ghost.parent.exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
