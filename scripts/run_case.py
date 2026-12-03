@@ -23,10 +23,20 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-import compose  # noqa: E402
-import extract  # noqa: E402
-import lint as lintmod  # noqa: E402
-import pipeline  # noqa: E402
+
+# 主链路依赖 pymupdf；评测镜像不保证有。缺了就退到标准库兜底链路，
+# 而不是在 import 阶段崩掉——交白卷比交降级产物严重得多。
+try:
+    import compose  # noqa: E402,F401
+    import extract  # noqa: E402
+    import lint as lintmod  # noqa: E402
+    import pipeline  # noqa: E402
+    _MAIN_IMPORT_ERROR = ""
+except Exception as _e:  # pragma: no cover
+    compose = extract = lintmod = pipeline = None
+    _MAIN_IMPORT_ERROR = f"{type(_e).__name__}: {_e}"
+
+import fallback_extract  # noqa: E402
 
 # output_contract 的键名各家写法不一，先按别名归位；归不上的字段单独记账，不静默丢弃。
 CONTRACT_ALIASES: dict[str, tuple[str, ...]] = {
@@ -97,7 +107,12 @@ def _parse_note(text: str) -> tuple[list[dict], list[dict]]:
     for line in text.splitlines():
         s = line.strip()
         if s.startswith("## "):
-            cur = {"heading": s[3:].strip(), "anchor": "", "points": []}
+            head = s[3:].strip()
+            anchor = ""
+            if "｜ 证据" in head:      # 小标题自带锚点（兜底链路就是这种写法）
+                head, _, anchor = head.partition("｜ 证据")
+                head, anchor = head.strip(), anchor.strip()
+            cur = {"heading": head, "anchor": anchor, "points": []}
             sections.append(cur)
             continue
         if cur is None:
@@ -105,7 +120,7 @@ def _parse_note(text: str) -> tuple[list[dict], list[dict]]:
         if s.startswith("- "):
             body = s[2:]
             claim, _, ev = body.partition("｜ 证据")
-            anchor = ev.strip() if ev else ""
+            anchor = ev.strip() if ev else cur.get("anchor", "")
             cur["points"].append(claim.strip())
             if anchor:
                 if not cur["anchor"]:
@@ -159,12 +174,39 @@ def run(indir: Path, outdir: Path, workdir: Path) -> dict:
         uncertainty.append("未在输入目录找到 PDF；请把论文 PDF 放到 /input 下重跑。")
 
     for pdf in pdfs:
-        try:
-            rec = pipeline.run_one(pdf, workdir, allow_empty=True)
-        except extract.NoTextLayerError as e:  # 扫描件：不编造内容，如实降级
+        rec = None
+        if pipeline is not None:
+            try:
+                rec = pipeline.run_one(pdf, workdir, allow_empty=True)
+            except extract.NoTextLayerError as e:  # 扫描件：不编造内容，如实降级
+                status = "partial"
+                uncertainty.append(f"{pdf.name}：{e}。{e.advice()}")
+                continue
+            except Exception as e:  # 主链路任何异常都不许让整单失败
+                status = "partial"
+                uncertainty.append(f"{pdf.name}：主链路异常（{type(e).__name__}: {e}），改走兜底链路。")
+
+        if rec is None:
+            text, meta = fallback_extract.build_note(pdf)
+            if not text:
+                status = "failed"
+                uncertainty.append(f"{pdf.name}：{meta['warning']}")
+                continue
             status = "partial"
-            uncertainty.append(f"{pdf.name}：{e}。{e.advice()}")
+            uncertainty.append(
+                f"{pdf.name}：主链路不可用（{_MAIN_IMPORT_ERROR or '提取失败'}），"
+                f"已用 {meta['engine']} 兜底提取 {meta['n_pages']} 页；"
+                "栏序未恢复，长文建议在装好 pymupdf 的环境重跑。")
+            target = outdir / "notes" / f"{pdf.stem}.note.md"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+            notes.append(text)
+            artifacts.append(str(target.relative_to(outdir)).replace("\\", "/"))
+            secs, srcs = _parse_note(text)
+            all_sections.extend(secs)
+            all_sources.extend(srcs)
             continue
+
         if rec["text_coverage"] < 0.5:
             status = "partial"
             uncertainty.append(
