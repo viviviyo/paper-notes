@@ -311,14 +311,79 @@ def run(indir: Path, outdir: Path, workdir: Path) -> dict:
 
 
 #: 平台验收侧实际扫描的输出根（见 verifier 日志 candidate_roots）。
-#: 各家 harness 拼法不一致，默认路径下两个都镜像一份，避免"写对了但没人收"。
-MIRROR_ROOTS = ("/app/outputs", "/workspace/outputs")
+#: 各家 harness 拼法不一致，所以不一概而论地"选一个"：优先写 `/app/outputs`，
+#: 再把同一份交付物镜像到其余候选根，避免"写对了但没人收"。
+OUTPUT_ROOTS = ("/app/outputs", "/workspace/outputs", "/app/output")
+
+#: 输入可能被放在哪。verifier 的 candidate_roots 里**没有** /input，
+#: 说明这条路不能写死——必须运行时探测。
+INPUT_ROOTS = ("/input", "/app/input", "/app/work", "/app/data", "/workspace/input",
+               "/workspace", "/mnt/data", "/data", "/app", ".")
+
+
+def _writable_dir(p: Path) -> bool:
+    # 只在父目录已存在时才算候选：避免在 Windows 上把 /app 解析成 C://app 乱建目录
+    if not p.parent.is_dir():
+        return False
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        probe = p / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def pick_output_root(explicit: str | None = None) -> Path:
+    if explicit:
+        return Path(explicit)
+    for cand in OUTPUT_ROOTS:
+        p = Path(cand)
+        if _writable_dir(p):
+            return p
+    fb = Path("outputs")
+    fb.mkdir(parents=True, exist_ok=True)
+    return fb
+
+
+def discover_input(explicit: str | None = None) -> tuple[Path, str]:
+    """先找 case.json / task.md 所在目录，再退到"有 PDF 的目录"。
+
+    返回 (目录, 依据)。找不到就返回第一个存在的候选根，让上层如实报 failed。
+    """
+    if explicit:
+        return Path(explicit), "显式指定"
+
+    seen: list[Path] = []
+    for cand in INPUT_ROOTS:
+        root = Path(cand)
+        if not root.is_dir():
+            continue
+        seen.append(root)
+        for depth in ("case.json", "*/case.json", "*/*/case.json"):
+            hits = sorted(root.glob(depth))
+            if hits:
+                return hits[0].parent, f"{cand} 下找到 case.json"
+    for cand in INPUT_ROOTS:
+        root = Path(cand)
+        if not root.is_dir():
+            continue
+        for pat in ("*.pdf", "*/*.pdf", "*/*/*.pdf"):
+            hits = sorted(root.glob(pat))
+            if hits:
+                return hits[0].parent, f"{cand} 下找到 PDF"
+    for cand in INPUT_ROOTS:
+        p = Path(cand)
+        if p.is_dir():
+            return p, "未找到 case.json/PDF，退回首个候选根"
+    return Path("."), "退回当前目录"
 
 
 def mirror_outputs(outdir: Path) -> list[str]:
-    """把 outdir 里的交付物复制到相邻的候选输出根。纯兜底，失败不致命。"""
+    """把 outdir 里的交付物复制到其余候选输出根。纯兜底，失败不致命。"""
     done: list[str] = []
-    for cand in MIRROR_ROOTS:
+    for cand in OUTPUT_ROOTS:
         root = Path(cand)
         try:
             if root.resolve() == outdir.resolve():
@@ -339,14 +404,17 @@ def mirror_outputs(outdir: Path) -> list[str]:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="平台评测入口：/input → /app/output/result.json")
-    ap.add_argument("--input", default="/input")
-    ap.add_argument("--out", default=None,
-                    help="输出目录；不给就用 /app/output，并额外镜像到 /app/outputs")
-    ap.add_argument("--work", default="/app/work")
+    ap = argparse.ArgumentParser(description="平台评测入口：自动探测输入 → 写到验收侧认可的 output 根")
+    ap.add_argument("--input", default=None, help="输入目录；不给就自动探测")
+    ap.add_argument("--out", default=None, help="输出目录；不给就取首个可写的候选根")
+    ap.add_argument("--work", default=None, help="中间文件目录；不给就用 <out>/.work")
     a = ap.parse_args(argv)
-    outdir = Path(a.out) if a.out else Path("/app/output")
-    res = run(Path(a.input), outdir, Path(a.work))
+
+    indir, why = discover_input(a.input)
+    outdir = pick_output_root(a.out)
+    workdir = Path(a.work) if a.work else (outdir / ".work")
+    print(f"[探测] 输入 {indir}（{why}）→ 输出 {outdir}")
+    res = run(indir, outdir, workdir)
     if not a.out:
         mirrored = mirror_outputs(outdir)
         if mirrored:
