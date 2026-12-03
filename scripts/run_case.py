@@ -310,13 +310,47 @@ def run(indir: Path, outdir: Path, workdir: Path) -> dict:
     return result
 
 
+#: 平台验收侧实际扫描的输出根（见 verifier 日志 candidate_roots）。
+#: 各家 harness 拼法不一致，默认路径下两个都镜像一份，避免"写对了但没人收"。
+MIRROR_ROOTS = ("/app/outputs", "/workspace/outputs")
+
+
+def mirror_outputs(outdir: Path) -> list[str]:
+    """把 outdir 里的交付物复制到相邻的候选输出根。纯兜底，失败不致命。"""
+    done: list[str] = []
+    for cand in MIRROR_ROOTS:
+        root = Path(cand)
+        try:
+            if root.resolve() == outdir.resolve():
+                continue
+            if not root.parent.is_dir():
+                continue
+            root.mkdir(parents=True, exist_ok=True)
+            for src in outdir.rglob("*"):
+                if not src.is_file():
+                    continue
+                dst = root / src.relative_to(outdir)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(src.read_bytes())
+            done.append(str(root))
+        except OSError:
+            continue
+    return done
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="平台评测入口：/input → /app/output/result.json")
     ap.add_argument("--input", default="/input")
-    ap.add_argument("--out", default="/app/output")
+    ap.add_argument("--out", default=None,
+                    help="输出目录；不给就用 /app/output，并额外镜像到 /app/outputs")
     ap.add_argument("--work", default="/app/work")
     a = ap.parse_args(argv)
-    res = run(Path(a.input), Path(a.out), Path(a.work))
+    outdir = Path(a.out) if a.out else Path("/app/output")
+    res = run(Path(a.input), outdir, Path(a.work))
+    if not a.out:
+        mirrored = mirror_outputs(outdir)
+        if mirrored:
+            print("  ↳ 已同步到：" + "、".join(mirrored))
     print(f"✓ result.json  status={res['status']}  case_id={res['case_id']}  "
           f"章节 {len(res['sections'])}  锚点 {len(res['sources'])}")
     if res["field_provenance"]["needs_model"]:
