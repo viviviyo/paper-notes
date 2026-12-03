@@ -446,6 +446,26 @@ class T9RunCase(unittest.TestCase):
             self.assertTrue(Path(out, "result.json").exists())
             self.assertTrue(res["uncertainty"])
 
+    def test_fallback_when_main_pipeline_unavailable(self):
+        """镜像没装 pymupdf 时，必须降级交付，而不是崩掉交白卷。"""
+        import run_case
+        with tempfile.TemporaryDirectory() as d:
+            inp, out, wk = Path(d, "in"), Path(d, "out"), Path(d, "wk")
+            inp.mkdir()
+            pdf = make_sample_pdf.build(inp / "p.pdf")
+            (inp / "case.json").write_text('{"case_id": "cfb"}', encoding="utf-8")
+            old = run_case.pipeline
+            run_case.pipeline = None
+            try:
+                res = run_case.run(inp, out, wk)
+            finally:
+                run_case.pipeline = old
+            self.assertIn(res["status"], ("partial", "ok"))
+            self.assertEqual(res["case_id"], "cfb")
+            self.assertTrue(res["sections"], "兜底链路没有切出章节")
+            self.assertTrue(Path(out, "result.json").exists())
+            self.assertTrue(any("兜底" in u for u in res["uncertainty"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
