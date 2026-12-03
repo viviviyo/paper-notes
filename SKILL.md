@@ -22,6 +22,8 @@ description: 把学术 PDF 变成「带证据锚点、可机器校验」的结�
 拿到案例后的执行顺序（不要跳步）：
 
 ```bash
+cd /skills/weekly-skill        # Skill 安装位置；路径不对就 find / -name run_case.py 定位
+
 # 1) 先跑确定性地基：无论模型后面做多少，这一步保证有完整可验收的产物
 python scripts/run_case.py --input /input --out /app/output --work /app/work
 
@@ -44,6 +46,8 @@ python scripts/lint.py /app/output/note.md --source /app/work/*.extract.json --t
 2. 材料没给的信息写进 `uncertainty`，**不许补造**数字、结论或文献。
 3. 先落地一份可用产物再迭代；预算 64 次模型请求 / 900 秒 / 单次 16384 token。
 4. 扫描件或无可提取文字层时，`status=partial` 并说明缺口，不要输出看起来完整的空壳笔记。
+5. 若镜像里没有 `pymupdf`，`run_case.py` 会自动退到 `pypdf` / `pdftotext` 兜底链路并把
+   `status` 置为 `partial`——**不要因为缺依赖就放弃交付**，兜底产物同样带页码锚点。
 
 ## 这个 Skill 解决什么
 
