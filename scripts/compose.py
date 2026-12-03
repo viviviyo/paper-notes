@@ -72,12 +72,17 @@ def _clip(s: str, n: int) -> str:
 
 
 def draft_items(sec: dict | None, anchor: str, max_items: int = 2,
-                max_chars: int = 130, offset: int = 0) -> list[str]:
+                max_chars: int = 130, offset: int = 0,
+                used: set[str] | None = None,
+                missing_label: str = "该节") -> list[str]:
     """从章节正文里摘 1–2 句原文，作为可核验的草稿条目。"""
-    sents = _sentences((sec or {}).get("text", ""))
+    sents = [s for s in _sentences((sec or {}).get("text", ""))
+             if used is None or s not in used]
     picked = sents[offset:offset + max_items] if sents else []
     if not picked:
-        return [f"- 原文未给出该节的可摘录内容 ｜ 证据 {anchor}"]
+        return [f"- 原文未给出「{missing_label}」的可摘录内容 ｜ 证据 {anchor}"]
+    if used is not None:
+        used.update(picked)
     return [f"- {_clip(s, max_chars)} ｜ 证据 {anchor}" for s in picked]
 
 
@@ -159,6 +164,7 @@ def build_skeleton(ex: dict) -> str:
     for s in ex["sections"]:
         by_can.setdefault(s["canonical"], s)
     fallback_sec = by_can.get("abstract") or (ex["sections"][0] if ex["sections"] else None)
+    used_sentences: set[str] = set()
 
     for title, key, hint in NOTE_SECTIONS:
         src = by_can.get(key)
@@ -196,10 +202,14 @@ def build_skeleton(ex: dict) -> str:
                 out.append(f"- 原文未给出显式编号公式 ｜ 证据 {a}")
         elif key == "one_liner":
             out.extend(draft_items(by_can.get(key) or fallback_sec, a,
-                                   max_items=1, max_chars=80))
+                                   max_items=1, max_chars=80,
+                                   used=used_sentences,
+                                   missing_label=title))
         else:
             out.extend(draft_items(src, a, max_items=2,
-                                   offset=SECTION_OFFSET.get(key, 0)))
+                                   offset=SECTION_OFFSET.get(key, 0),
+                                   used=used_sentences,
+                                   missing_label=title))
         out.append("")
     # 引用信息由提取结果直接给，不需要模型写
     out.append("## 引用信息")
