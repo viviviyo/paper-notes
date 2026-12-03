@@ -313,7 +313,9 @@ def run(indir: Path, outdir: Path, workdir: Path) -> dict:
 #: 平台验收侧实际扫描的输出根（见 verifier 日志 candidate_roots）。
 #: 各家 harness 拼法不一致，所以不一概而论地"选一个"：优先写 `/app/outputs`，
 #: 再把同一份交付物镜像到其余候选根，避免"写对了但没人收"。
-OUTPUT_ROOTS = ("/app/outputs", "/workspace/outputs", "/app/output")
+#: 题面 Runtime contract 规定的输出根是 `/app/output`（单数），排第一。
+#: `/app/outputs`、`/workspace/outputs` 是 verifier 收集提交包的 ingress 根，作降级用。
+OUTPUT_ROOTS = ("/app/output", "/app/outputs", "/workspace/outputs")
 
 #: 输入可能被放在哪。verifier 的 candidate_roots 里**没有** /input，
 #: 说明这条路不能写死——必须运行时探测。

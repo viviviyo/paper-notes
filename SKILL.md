@@ -7,33 +7,39 @@ description: 把学术 PDF 变成「带证据锚点、可机器校验」的结�
 
 ## 平台评测怎么调用本 Skill（先读这一节）
 
-评测方把本 Skill 装到某个目录（常见 `/skills/weekly-skill`）后用官方 Harness 跑固定案例。
-**具体目录不要猜**——实测中 verifier 的 `candidate_roots` 是
-`/app/outputs`、`/workspace/outputs`，`canonical_path` 是 `/app/submission`，
-而输入侧**没有** `/input` 这个根。写死路径会让模型把预算全花在找文件上（这是掉过分的真实教训）。
+**以官方题面的 Runtime contract 为准**，原文（`task.md` 末节）写的是：
 
-所以第一步永远是**探测**，不是假设：
+> The evaluator installs the actual Skill under **`/skills/weekly-skill`**, then runs official
+> DeepSeek Harness on each fixed original case.
+> At execution time original input is **`/input/case.json`** and task.md.
+> Work under `/app/work`; final actual results and editable artifacts belong under
+> **`/app/output`**, including result.json with all original output_contract fields and case_id.
+
+所以默认路径就是 `/input/case.json` → `/app/output/result.json`。**别把两个目录混了：**
+
+| 路径 | 是什么 |
+| --- | --- |
+| `/app/output`（单数） | Skill **运行时**写结果的地方，题面明文规定 |
+| `/app/outputs`、`/workspace/outputs`（复数） | verifier 收集**提交包**时的 ingress 根目录（`candidate_roots`），与运行时输出无关 |
+
+真实环境可能改挂载，所以**先按契约走、探不到才兜底**——不是反过来：
 
 ```bash
-# 找到 Skill 自己（安装位置各家不同）
+# 找不到 Skill 自己时定位一下（安装位置各家不同）
 find / -maxdepth 6 -name run_case.py -path '*paper-notes*' 2>/dev/null | head -3
-# 找到案例输入（case.json / task.md / *.pdf）
-ls /app/outputs /workspace/outputs /app/submission /app/work 2>/dev/null
-find /app /workspace /mnt/data /data -maxdepth 3 \( -name 'case.json' -o -name 'task.md' -o -name '*.pdf' \) 2>/dev/null | head -20
-```
-
-然后按探测结果执行（脚本也会自己探测，`--input/--out` 都可以不给）：
-
-```bash
-python scripts/run_case.py            # 自动找输入、自动选可写输出根
-python scripts/run_case.py --input <探测到的目录> --out /app/outputs
+python scripts/run_case.py            # 不给参数：默认 /input → /app/output，失败才探测/降级
+python scripts/run_case.py --input <探测到的目录> --out <可写目录>
 ```
 
 `run_case.py` 的关键行为：
 
-- 输入按 `/input` → `/app/input` → `/app/work` → `/app/data` → `/workspace` → `/mnt/data` 顺序探测
-- 输出写到首个可写的候选根，并**镜像**到其余候选根（`/app/outputs`、`/workspace/outputs`、`/app/output`）
-- 镜像的意义：验收侧扫哪个根都能收到，不赌单一目录名
+- 输入：默认 `/input`；不存在时按 `/app/input` → `/app/work` → `/app/data` → `/workspace` → `/mnt/data` 探一圈
+- 输出：默认 `/app/output`；不可写时降级到 `/app/outputs` → `/workspace/outputs` → `/app/work`
+- 无论走哪条路，都会打印实际用的输入/输出目录，便于事后核对
+
+⚠️ **归因提醒**：本题是 LLM judge 按 rubric 打等级（`challenge.json` 里 `scoring.strategy =
+llm_judge_topic_markdown`），同一份作品跑三次给 69 / 74 / 78 都属正常波动。单次分数变化**不能**
+用来断定某次改动的好坏，除非有多次重复对照。
 
 `result.json` 必须同时具备两类字段：
 
