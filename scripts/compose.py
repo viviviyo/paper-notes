@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -45,6 +46,86 @@ def anchors_for(ex: dict) -> dict[str, str]:
     return out
 
 
+# ---------------------------------------------------------------- 预填草稿
+# 骨架不再只留 TODO：先用原文句子填一版「草稿」，带真实锚点。
+# 好处是即使模型少做事，交付物也是可读、可核验的；模型在此基础上改写即可。
+
+_SENT_SPLIT = re.compile(r"(?<=[。！？!?])\s*|(?<=[.;；])\s+(?=[A-Z])")
+_SKIP_HEAD = ("figure", "table", "fig.", "tab.", "http", "doi", "arxiv", "©", "keywords")
+
+
+def _sentences(text: str) -> list[str]:
+    out: list[str] = []
+    for raw in _SENT_SPLIT.split(text or ""):
+        s = " ".join((raw or "").split())
+        if len(s) < 28 or s.lower().startswith(_SKIP_HEAD):
+            continue
+        if sum(ch.isdigit() for ch in s) > len(s) * 0.4:  # 表格行、编号行
+            continue
+        out.append(s)
+    return out
+
+
+def _clip(s: str, n: int) -> str:
+    s = " ".join(s.split())
+    return s if len(s) <= n else s[: n - 1].rstrip(",，;；、") + "…"
+
+
+def draft_items(sec: dict | None, anchor: str, max_items: int = 2,
+                max_chars: int = 130, offset: int = 0) -> list[str]:
+    """从章节正文里摘 1–2 句原文，作为可核验的草稿条目。"""
+    sents = _sentences((sec or {}).get("text", ""))
+    picked = sents[offset:offset + max_items] if sents else []
+    if not picked:
+        return [f"- 原文未给出该节的可摘录内容 ｜ 证据 {anchor}"]
+    return [f"- {_clip(s, max_chars)} ｜ 证据 {anchor}" for s in picked]
+
+
+# 笔记小节 → extract 的 canonical 章节（找不到就直接退回摘要）
+SECTION_ALIASES: dict[str, list[str]] = {
+    "problem": ["introduction"],
+    "motivation": ["related_work", "introduction"],
+    "formulas": ["method"],
+    "setup": ["experiment"],
+    "results": ["experiment"],
+    "limits": ["conclusion"],
+    "reuse": ["conclusion"],
+}
+
+# 同一章节被多个小节复用时的摘句起点，避免各节都摘第一句
+SECTION_OFFSET = {"motivation": 1, "results": 1, "reuse": 1, "formulas": 2}
+
+
+def _clean_heading(h: str) -> str:
+    return re.sub(r"^\s*\d+(\.\d+)*\s*", "", h or "").strip() or (h or "Front")
+
+
+
+def _acronym_rows(ex: dict) -> list[str]:
+    """从全文抽缩写词做术语表底稿：有原文定义就写，没有就留「—」。"""
+    body = "\n".join(s.get("text", "") for s in ex["sections"])
+    counts: dict[str, int] = {}
+    for tok in re.findall(r"\b[A-Z][A-Za-z]{1,5}\b", body):
+        if tok.isupper() and 2 <= len(tok) <= 6:
+            counts[tok] = counts.get(tok, 0) + 1
+    order = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    rows: list[str] = []
+    default_anchor = anchors_for(ex).get("abstract", f"[§Front, p.1]")
+    for term, _ in order:
+        if len(rows) >= 6:
+            break
+        defn = "—"
+        for s in _sentences(body):
+            if re.search(rf"\b{re.escape(term)}\b", s):
+                defn = _clip(s.replace("|", "/"), 60)
+                break
+        rows.append(f"| {term} | {defn} | — | {default_anchor} |")
+    while len(rows) < 5:
+        rows.append(f"| （原文未定义缩写） | — | — | {default_anchor} |")
+    return rows
+
+
+
 def build_skeleton(ex: dict) -> str:
     m, st = ex["meta"], ex["stats"]
     an = anchors_for(ex)
@@ -70,25 +151,55 @@ def build_skeleton(ex: dict) -> str:
             "",
         ]
     out += [
-        "> 本文件由 compose.py 生成骨架，字段固定。填写规则见同名 .prompt.md；",
-        "> 每行结尾必须是 `[§章节, p.N]` 形式的证据锚点，lint.py 会校验。",
+        "> 本文件由 compose.py 预填草稿：条目取自原文句子并附页码锚点，可直接核验。",
+        "> 仍建议按同名 .prompt.md 改写成更精炼的结论；每行结尾必须保留 `[§章节, p.N]` 锚点。",
         "",
     ]
+    by_can: dict[str, dict] = {}
+    for s in ex["sections"]:
+        by_can.setdefault(s["canonical"], s)
+    fallback_sec = by_can.get("abstract") or (ex["sections"][0] if ex["sections"] else None)
+
     for title, key, hint in NOTE_SECTIONS:
-        a = an.get(key, an.get("abstract", ""))
+        src = by_can.get(key)
+        if src is None:
+            for al in SECTION_ALIASES.get(key, []):
+                if al in by_can:
+                    src = by_can[al]
+                    break
+        if src is None:
+            src = fallback_sec
+        a = (f"[§{_clean_heading(src['heading'])}, p.{src['page_start']}]"
+             if src else an.get("abstract", "[§Front, p.1]"))
         out.append(f"## {title}")
         out.append("")
         if key == "glossary":
             out.append("| 术语 | 原文定义 | 我的理解 | 证据 |")
             out.append("| --- | --- | --- | --- |")
-            out.append(f"| TODO | TODO | TODO | {a} |")
+            out.extend(_acronym_rows(ex))
         elif key == "figures":
-            for cap in ex["captions"][:12]:
-                out.append(f"- {cap['label']}（{cap['kind']}, p.{cap['page']}）：TODO ｜ 证据 {a}")
-            if not ex["captions"]:
+            caps = ex["captions"][:24]
+            for cap in caps:
+                txt = _clip(cap.get("text", ""), 90)
+                out.append(f"- {cap['label']}（{cap['kind']}, p.{cap['page']}）：{txt} "
+                           f"｜ 证据 [§{cap['label']}, p.{cap['page']}]")
+            if not caps:
                 out.append(f"- 原文无图表 ｜ 证据 {a}")
+        elif key == "formulas":
+            fl = ex.get("formulas") or []
+            if fl:
+                for f in fl[:3]:
+                    out.append(f"- `{_clip(f.get('text', ''), 100)}` "
+                               f"｜ 证据 [§{_clean_heading((src or {}).get('heading', 'Body'))}, "
+                               f"p.{f.get('page', 1)}]")
+            else:
+                out.append(f"- 原文未给出显式编号公式 ｜ 证据 {a}")
+        elif key == "one_liner":
+            out.extend(draft_items(by_can.get(key) or fallback_sec, a,
+                                   max_items=1, max_chars=80))
         else:
-            out.append(f"- TODO（{hint}）｜ 证据 {a}")
+            out.extend(draft_items(src, a, max_items=2,
+                                   offset=SECTION_OFFSET.get(key, 0)))
         out.append("")
     # 引用信息由提取结果直接给，不需要模型写
     out.append("## 引用信息")
