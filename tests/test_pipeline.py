@@ -35,7 +35,10 @@ import lint as lintmod  # noqa: E402
 import make_sample_pdf  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
-PDF = FIXTURES / "sample_paper.pdf"
+# 样例 PDF 一律生成到临时目录：包内出现二进制文件会触发平台预检失败
+# （unsupported Skill resource），而测试跑一次就会往 fixtures 里回写。
+_TMPDIR = tempfile.mkdtemp(prefix="paper-notes-test-")
+PDF = Path(_TMPDIR) / "sample_paper.pdf"
 GOOD = ROOT / "out_demo" / "sample_paper.note.md"
 # 单 Skill 独立运行时无法依赖 out_demo，退回自带样例
 _GOOD_FIXTURE = FIXTURES / "good_note.md"
@@ -397,6 +400,51 @@ class T7AuthorYearRefs(unittest.TestCase):
     def test_doc_type_paper(self):
         # 有 References + 核心节，应判为 paper（即使只有 1 页）
         self.assertIn(self.ex["diagnostics"]["doc_type"], ("paper", "other"))
+
+
+class T9RunCase(unittest.TestCase):
+    """平台评测入口：契约字段必须逐个落位，不许静默丢键。"""
+
+    def test_contract_keys_all_present(self):
+        import run_case
+        contract = {"case_id": "", "note_markdown": "", "sections": "",
+                    "sources": "", "status": "", "uncertainty": ""}
+        canon = {"case_id": "c1", "note_markdown": "# n", "sections": [{"heading": "A"}],
+                 "sources": [{"claim": "x", "locator": "p.1"}], "status": "ok",
+                 "uncertainty": []}
+        filled = {}
+        out = run_case._fill_contract(contract, canon, filled)
+        self.assertEqual(sorted(out), sorted(contract))
+        self.assertEqual(filled["_unmapped"], [])
+        for k, v in out.items():
+            self.assertIsNotNone(v, f"契约字段 {k} 未填充")
+
+    def test_unknown_key_is_reported_not_invented(self):
+        import run_case
+        filled = {}
+        out = run_case._fill_contract({"weird_field_xyz": ""}, {"status": "ok"}, filled)
+        self.assertIsNone(out["weird_field_xyz"])
+        self.assertIn("weird_field_xyz", filled["_unmapped"])
+
+    def test_parse_note_extracts_anchor(self):
+        import run_case
+        md = "# n\n\n## 方法\n\n- 用了 12 个样本 ｜ 证据 [§Method, p.3]\n"
+        secs, srcs = run_case._parse_note(md)
+        self.assertEqual(secs[0]["heading"], "方法")
+        self.assertEqual(srcs[0]["locator"], "[§Method, p.3]")
+        self.assertIn("12 个样本", srcs[0]["claim"])
+
+    def test_missing_pdf_reports_failed(self):
+        import run_case
+        with tempfile.TemporaryDirectory() as d:
+            inp, out, wk = Path(d, "in"), Path(d, "out"), Path(d, "wk")
+            inp.mkdir()
+            (inp / "case.json").write_text('{"case_id": "c9"}', encoding="utf-8")
+            res = run_case.run(inp, out, wk)
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(res["case_id"], "c9")
+            self.assertTrue(Path(out, "result.json").exists())
+            self.assertTrue(res["uncertainty"])
 
 
 if __name__ == "__main__":
