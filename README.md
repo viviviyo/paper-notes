@@ -195,6 +195,28 @@ $ python scripts/lint.py tests/fixtures/bad_note.md --source out_demo/sample_pap
 
 `lint.py` 额外输出 0–100 分与问题清单，支持 `--json` 供 CI 使用。
 
+### 平台评测入口：`/input` → `/app/output/result.json`
+
+```bash
+python scripts/run_case.py --input /input --out /app/output --work /app/work
+```
+
+一条命令产出的 `result.json` 字段字典：
+
+| 字段 | 类型 | 谁填 | 含义 |
+| --- | --- | --- | --- |
+| `case_id` | str | 脚本 | 从 `/input/case.json` 原样复制，用于对账 |
+| `status` | str | 脚本 | `ok` / `partial` / `failed`，与覆盖率和文字层情况一致 |
+| `note_markdown` | str | 脚本 | 完整结构化笔记（12 小节，每行带 `[§章节, p.N]`） |
+| `sections` | list | 脚本 | `[{heading, anchor, points[]}]`，供程序消费的章节视图 |
+| `key_findings` | list | 脚本 | 全部章节论点的扁平清单，便于检索与并排比较 |
+| `sources` | list | 脚本 | `[{claim, locator}]`，每条论断回到原文位置 |
+| `uncertainty` | list | 脚本 | 扫描件、覆盖率不足、字段缺料等如实记录 |
+| `self_check` | dict | 脚本 | `lint` 分数 + `anchor_coverage`（有锚点的章节占比） |
+| `artifacts` | list | 脚本 | 相对路径清单：笔记、digest、extract、prompt |
+| `field_provenance` | dict | 脚本 | `script_filled` / `needs_model`：哪些字段还需模型补 |
+| `<output_contract 的键>` | 任意 | 脚本 | 键名原样照抄，值按别名表映射；映射不上记 `needs_model` 而非瞎填 |
+
 ## 五、如何验证（3 条命令）
 
 ```bash
@@ -209,7 +231,7 @@ python scripts/lint.py out_demo/sample_paper.note.md --source out_demo/sample_pa
 python scripts/lint.py tests/fixtures/bad_note.md   --source out_demo/sample_paper.extract.json
 
 # 3) 回归测试与顺序对比
-python tests/test_pipeline.py                  # 38 项断言，全绿（无需 pytest）
+python tests/test_pipeline.py                  # 42 项断言，全绿（无需 pytest）
 python tests/eval_order.py                  # 18 → 0
 ```
 
@@ -255,14 +277,13 @@ paper-notes/
 │   ├── compose.py           结构 → 骨架 + 协议（175 行）
 │   ├── lint.py              七项质检（267 行）
 │   ├── library.py           笔记 → SQLite 文献库（263 行）
+│   ├── run_case.py          平台入口：/input → /app/output/result.json（约 290 行）
 │   └── pipeline.py          串起机械部分
 ├── tests/
 │   ├── make_sample_pdf.py   生成双栏样本
 │   ├── eval_real.py         真实论文五项指标评测（20 篇）
-│   ├── test_pipeline.py     38 项断言
+│   ├── test_pipeline.py     42 项断言
 │   ├── eval_order.py        逆序对对比
-│   └── fixtures/            sample_paper.pdf · bad_note.md
-├── 评测报告.md              20 篇真实论文的评测（含留出集）
-├── out_demo/                合成样本产物（笔记 100 分）
-└── out_acl/                 真实 ACL 论文产物（AdapLeR 笔记 100 分）
+│   └── fixtures/            bad_note.md · good_note.md（样例 PDF 由 make_sample_pdf 现生成到临时目录）
+└── 评测报告.md              20 篇真实论文的评测（含留出集）
 ```
