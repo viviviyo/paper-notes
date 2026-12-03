@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+run_case.py — 平台评测入口：/input → /app/output/result.json
+
+  python scripts/run_case.py                       # 默认 /input /app/output
+  python scripts/run_case.py --input ./case --out ./out --work ./work
+
+为什么需要这个脚本：
+评测方（Harbor）把 Skill 装到 /skills/weekly-skill，然后在每个固定案例上跑一次。
+案例的输入是 /input/case.json + /input/task.md + 真实 PDF，验收入口是
+/app/output/result.json —— 里面必须带 case_id 和 output_contract 要求的每个字段。
+模型自己记得住这些约定是运气，脚本记住才是确定性。
+
+本脚本只做机械部分，且**不依赖模型**：即使模型一次都没调用，也能产出一份
+带章节结构、页码锚点和自检结论的可用笔记，状态如实标注。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import compose  # noqa: E402
+import extract  # noqa: E402
+import lint as lintmod  # noqa: E402
+import pipeline  # noqa: E402
+
+# output_contract 的键名各家写法不一，先按别名归位；归不上的字段单独记账，不静默丢弃。
+CONTRACT_ALIASES: dict[str, tuple[str, ...]] = {
+    "case_id": ("case_id", "caseid", "sample_id", "id", "case"),
+    "note_markdown": ("note", "notes", "note_markdown", "markdown", "note_md",
+                      "final_note", "output", "result_text", "text"),
+    "sections": ("sections", "section_notes", "chapter_notes", "structured_notes",
+                 "outline", "structure"),
+    "key_findings": ("key_points", "findings", "takeaways", "key_findings",
+                     "main_findings", "insights"),
+    "sources": ("sources", "evidence", "anchors", "citations", "references",
+                "evidence_links"),
+    "uncertainty": ("uncertainty", "uncertainties", "limitations", "open_questions",
+                    "unknowns"),
+    "change_records": ("change_records", "changes", "revision_log", "edit_log"),
+    "summary": ("summary", "abstract", "one_line", "tldr", "conclusion",
+                "one_sentence"),
+    "status": ("status", "run_status", "state"),
+}
+
+
+def _read_json(p: Path) -> dict:
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {"value": d}
+    except Exception:
+        return {}
+
+
+def _case_meta(indir: Path) -> tuple[str, dict, str]:
+    """返回 (case_id, output_contract, task_text)。字段名各家不一，逐个兜底。"""
+    case = {}
+    for name in ("case.json", "input.json", "task.json"):
+        p = indir / name
+        if p.exists():
+            case = _read_json(p)
+            break
+    case_id = str(
+        case.get("case_id") or case.get("caseId") or case.get("id")
+        or case.get("sample_id") or case.get("key") or indir.name or "case-unknown"
+    )
+    contract = case.get("output_contract") or case.get("outputContract") or {}
+    if isinstance(contract, list):
+        contract = {str(k): "" for k in contract}
+    if not isinstance(contract, dict):
+        contract = {}
+    task = ""
+    for name in ("task.md", "TASK.md", "prompt.md", "README.md"):
+        p = indir / name
+        if p.exists():
+            task = p.read_text(encoding="utf-8", errors="ignore")
+            break
+    if not task:
+        task = str(case.get("task") or case.get("instruction") or "")
+    return case_id, contract, task
+
+
+def _find_inputs(indir: Path) -> list[Path]:
+    pdfs = sorted(p for p in indir.rglob("*") if p.suffix.lower() == ".pdf")
+    return pdfs
+
+
+def _parse_note(text: str) -> tuple[list[dict], list[dict]]:
+    """从 markdown 笔记里抽出章节与「- 论点 ｜ 证据 锚点」条目，作为结构化视图。"""
+    sections: list[dict] = []
+    sources: list[dict] = []
+    cur = None
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("## "):
+            cur = {"heading": s[3:].strip(), "anchor": "", "points": []}
+            sections.append(cur)
+            continue
+        if cur is None:
+            continue
+        if s.startswith("- "):
+            body = s[2:]
+            claim, _, ev = body.partition("｜ 证据")
+            anchor = ev.strip() if ev else ""
+            cur["points"].append(claim.strip())
+            if anchor:
+                if not cur["anchor"]:
+                    cur["anchor"] = anchor
+                sources.append({"claim": claim.strip(), "locator": anchor})
+    return sections, sources
+
+
+def _fill_contract(contract: dict, canon: dict, filled: dict) -> dict:
+    """把 output_contract 的每个键都填上；填不上的写进 filled['_unmapped']，绝不假装有值。"""
+    out: dict = {}
+    unmapped: list[str] = []
+    for key in contract:
+        k = str(key)
+        low = k.lower()
+        val = None
+        for ck, aliases in CONTRACT_ALIASES.items():
+            if low == ck or low in aliases:
+                val = canon.get(ck)
+                break
+        if val is None:
+            # 二级兜底：键名里含关键词也算命中
+            for ck, aliases in CONTRACT_ALIASES.items():
+                if any(a in low for a in aliases) or ck in low:
+                    val = canon.get(ck)
+                    break
+        if val is None or val == "":
+            unmapped.append(k)
+            val = None
+        out[k] = val
+    filled["_unmapped"] = unmapped
+    return out
+
+
+def run(indir: Path, outdir: Path, workdir: Path) -> dict:
+    outdir.mkdir(parents=True, exist_ok=True)
+    workdir.mkdir(parents=True, exist_ok=True)
+    case_id, contract, task = _case_meta(indir)
+
+    pdfs = _find_inputs(indir)
+    notes: list[str] = []
+    all_sections: list[dict] = []
+    all_sources: list[dict] = []
+    uncertainty: list[str] = []
+    artifacts: list[str] = []
+    lints: list[dict] = []
+    status = "ok"
+
+    if not pdfs:
+        status = "failed"
+        uncertainty.append("未在输入目录找到 PDF；请把论文 PDF 放到 /input 下重跑。")
+
+    for pdf in pdfs:
+        try:
+            rec = pipeline.run_one(pdf, workdir, allow_empty=True)
+        except extract.NoTextLayerError as e:  # 扫描件：不编造内容，如实降级
+            status = "partial"
+            uncertainty.append(f"{pdf.name}：{e}。{e.advice()}")
+            continue
+        if rec["text_coverage"] < 0.5:
+            status = "partial"
+            uncertainty.append(
+                f"{pdf.name}：可提取文本覆盖率仅 {rec['text_coverage']:.0%}，"
+                "疑似扫描件或双栏错序，笔记内容可能有缺口。")
+        for w in rec.get("warnings", []):
+            uncertainty.append(f"{pdf.name}：{w}")
+
+        note_path = Path(rec["note_skeleton"])
+        text = note_path.read_text(encoding="utf-8")
+        notes.append(text)
+        target = outdir / "notes" / note_path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        artifacts.append(str(target.relative_to(outdir)).replace("\\", "/"))
+        arts = [Path(rec["digest"]), Path(rec["extract"]), Path(rec["prompt"])]
+        for a in arts:
+            if a.exists():
+                d = outdir / "debug" / a.name
+                d.parent.mkdir(parents=True, exist_ok=True)
+                d.write_text(a.read_text(encoding="utf-8", errors="ignore"), encoding="utf-8")
+                artifacts.append(str(d.relative_to(outdir)).replace("\\", "/"))
+
+        secs, srcs = _parse_note(text)
+        all_sections.extend(secs)
+        all_sources.extend(srcs)
+        try:
+            lints.append({"file": note_path.name,
+                          "score": lintmod.lint(note_path,
+                                                json.loads(Path(rec["extract"]).read_text(encoding="utf-8")))["score"]})
+        except Exception as e:  # 自检失败不拖垮交付
+            uncertainty.append(f"{pdf.name}：自检未完成（{e}）。")
+
+    note_md = "\n\n---\n\n".join(notes).strip()
+    conclusion = ""
+    lines = note_md.splitlines()
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("#") and ("一句话结论" in s or "核心结论" in s):
+            for nxt in lines[i + 1:i + 6]:          # 标题下面的第一行实质内容
+                t = nxt.strip().lstrip("-*").strip()
+                if t and not t.startswith("#"):
+                    conclusion = t.split("｜ 证据")[0].strip()
+                    break
+            break
+
+    canon = {
+        "case_id": case_id,
+        "note_markdown": note_md,
+        "sections": all_sections,
+        "key_findings": [p for s in all_sections for p in s["points"]][:40],
+        "sources": all_sources,
+        "uncertainty": uncertainty,
+        "change_records": [],
+        "summary": conclusion or (all_sections[0]["points"][0] if all_sections and all_sections[0]["points"] else ""),
+        "status": status,
+    }
+
+    filled: dict = {}
+    contract_vals = _fill_contract(contract, canon, filled)
+    unmapped = filled.get("_unmapped", [])
+    if unmapped:
+        uncertainty.append(
+            "output_contract 中以下字段未能由脚本确定性填充，需模型按 task.md 补齐："
+            + "、".join(unmapped))
+
+    result = {
+        "case_id": case_id,
+        "status": status,
+        "task_excerpt": task[:600],
+        "note_markdown": note_md,
+        "sections": all_sections,
+        "key_findings": canon["key_findings"],
+        "summary": canon["summary"],
+        "sources": all_sources,
+        "uncertainty": uncertainty,
+        "change_records": [],
+        "self_check": {
+            "lint": lints,
+            "anchor_coverage": round(
+                sum(1 for s in all_sections if s["anchor"]) / max(1, len(all_sections)), 3),
+            "sections_with_anchor": sum(1 for s in all_sections if s["anchor"]),
+            "sections_total": len(all_sections),
+        },
+        "artifacts": artifacts,
+        "field_provenance": {
+            "script_filled": [k for k in contract if contract_vals.get(k) is not None],
+            "needs_model": unmapped,
+        },
+    }
+    result.update({k: v for k, v in contract_vals.items() if v is not None})
+    # 核心字段以脚本计算值为准，契约里同名但为空的键不得覆盖
+    result["case_id"] = case_id
+    result["status"] = status
+    if contract_vals:
+        result["output_contract_echo"] = list(contract.keys())
+
+    rp = outdir / "result.json"
+    rp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    (outdir / "note.md").write_text(note_md or "（无可用笔记）", encoding="utf-8")
+    return result
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="平台评测入口：/input → /app/output/result.json")
+    ap.add_argument("--input", default="/input")
+    ap.add_argument("--out", default="/app/output")
+    ap.add_argument("--work", default="/app/work")
+    a = ap.parse_args(argv)
+    res = run(Path(a.input), Path(a.out), Path(a.work))
+    print(f"✓ result.json  status={res['status']}  case_id={res['case_id']}  "
+          f"章节 {len(res['sections'])}  锚点 {len(res['sources'])}")
+    if res["field_provenance"]["needs_model"]:
+        print("  ! 需模型补齐字段：" + "、".join(res["field_provenance"]["needs_model"]))
+    return 0 if res["status"] != "failed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
