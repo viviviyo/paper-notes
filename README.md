@@ -1,6 +1,6 @@
 # paper-notes · 文献总结与结构化笔记
 
-> 玻尔高校挑战赛 · 郑大分站赛（第一期）赛题 03 参赛作品
+> 玻尔高校挑战赛 · 郑大分站赛（第一期）赛题 06（阅读10｜文献总结与结构化笔记）参赛作品
 > 输入一个论文 PDF，输出一份**每句话都能追溯到原文页码**的结构化笔记，并给出可打分的质检结果。
 
 ---
@@ -231,7 +231,7 @@ python scripts/lint.py out_demo/sample_paper.note.md --source out_demo/sample_pa
 python scripts/lint.py tests/fixtures/bad_note.md   --source out_demo/sample_paper.extract.json
 
 # 3) 回归测试与顺序对比
-python tests/test_pipeline.py                  # 42 项断言，全绿（无需 pytest）
+python tests/test_pipeline.py                  # 46 项断言，全绿（无需 pytest）
 python tests/eval_order.py                  # 18 → 0
 ```
 
@@ -282,7 +282,7 @@ paper-notes/
 ├── tests/
 │   ├── make_sample_pdf.py   生成双栏样本
 │   ├── eval_real.py         真实论文五项指标评测（20 篇）
-│   ├── test_pipeline.py     42 项断言
+│   ├── test_pipeline.py     46 项断言
 │   ├── eval_order.py        逆序对对比
 │   └── fixtures/            bad_note.md · good_note.md（样例 PDF 由 make_sample_pdf 现生成到临时目录）
 └── 评测报告.md              20 篇真实论文的评测（含留出集）

@@ -57,7 +57,7 @@ llm_judge_topic_markdown`），同一份作品跑三次给 69 / 74 / 78 都属�
    `status` 置为 `partial`——**不要因为缺依赖就放弃交付**。
 6. 找不到 `run_case.py` 或它跑不通时，**回退到下面「工作流」里的分步脚本**
    （`pipeline.py` → 填骨架 → `lint.py`），并手工把产物放到所有候选输出根。
-   实测这种"分步 + 模型自己组织"的路径比"一条命令全自动"更抗环境差异。
+   分步脚本每一步都能单独验证，环境有差异时比"一条命令跑到底"更容易定位问题。
 
 ## 这个 Skill 解决什么
 
@@ -184,7 +184,7 @@ SQLite 单文件、无外部依赖。全文索引用 FTS5 `trigram`；短查询�
 ## 自测
 
 ```bash
-python tests/test_pipeline.py               # 38 项断言（无需 pytest）
+python tests/test_pipeline.py               # 46 项断言（无需 pytest）
 python tests/eval_order.py                 # 阅读顺序逆序对对比
 ```
 
@@ -202,7 +202,7 @@ paper-notes/
 │   └── pipeline.py          一条命令跑机械部分
 ├── tests/
 │   ├── make_sample_pdf.py   生成 2/3 栏测试样本（离线可复现）
-│   ├── test_pipeline.py     38 项回归断言
+│   ├── test_pipeline.py     46 项回归断言
 │   ├── eval_order.py        与 y 排序基线的逆序对对比
 │   └── fixtures/            sample_paper.pdf、bad_note.md（注水反例）
 └── out_demo/                完整可复现的示例产物（含填好的笔记 100 分）
